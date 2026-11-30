@@ -544,4 +544,154 @@ export class PropertyService {
     }
     return { success: true, portfolios: Array.from(PropertyService.customPortfolios) };
   }
+
+  // -------------------- PAYMENT METHODS (PAGE 9 OF SPEC) --------------------
+  static getDefaultPaymentMethods(propertyName?: string, propertyAddress?: string) {
+    const orgName = propertyName ? `${propertyName} LLC` : 'Property Management LLC';
+    const emailSlug = propertyName ? propertyName.toLowerCase().replace(/[^a-z0-9]/g, '') : 'rent';
+    return {
+      cash: {
+        isEnabled: true,
+        payTo: orgName,
+        paymentLocation: propertyAddress || `${orgName} Leasing Office`,
+        officeHours: 'Mon – Fri: 9:00 AM – 5:00 PM',
+        instructions: 'Bring the exact rent amount during office hours. A receipt will be issued immediately upon payment. Include your payment reference.',
+      },
+      check: {
+        isEnabled: true,
+        payableTo: orgName,
+        mailAddress: propertyAddress || `${orgName} Leasing Office`,
+        memoRequired: 'Rent - Unit [Unit] - [Month]',
+        instructions: `Write a personal or cashier's check payable to ${orgName}. Include your unit and payment reference on the check memo.`,
+      },
+      onlineQr: {
+        isEnabled: true,
+        recipientName: orgName,
+        paymentId: `pay@${emailSlug}.pm`,
+        qrCodeUrl: '',
+        instructions: 'Scan the official payment QR code using your mobile banking or payment app. Include your payment reference in the memo before submitting.',
+      },
+    };
+  }
+
+  private static paymentMethodsCache = new Map<number, any>();
+
+  static async getPropertyPaymentMethods(propertyId: number) {
+    // 1. Check in-memory cache first for instant synchronous response
+    if (PropertyService.paymentMethodsCache.has(propertyId)) {
+      return PropertyService.paymentMethodsCache.get(propertyId);
+    }
+
+    const property = await prisma.property.findUnique({
+      where: { id: propertyId },
+      select: { id: true, name: true, address: true, accessNotes: true },
+    });
+    if (!property) throw new Error('Property not found');
+
+    const defaults = PropertyService.getDefaultPaymentMethods(property.name, property.address || undefined);
+
+    // 2. Check property.accessNotes for persisted JSON tag (stored in @db.Text column)
+    if (property.accessNotes) {
+      const match = property.accessNotes.match(/\[PAYMENT_METHODS:([\s\S]*?)\]/);
+      if (match && match[1]) {
+        try {
+          const parsed = JSON.parse(match[1]);
+          const merged = { ...defaults, ...parsed };
+          const sanitized: any = {
+            cash: merged.cash || defaults.cash,
+            check: merged.check || defaults.check,
+            onlineQr: merged.onlineQr || defaults.onlineQr,
+          };
+          PropertyService.paymentMethodsCache.set(propertyId, sanitized);
+          return sanitized;
+        } catch (e: any) {
+          console.warn('[PropertyService] Parse accessNotes payment methods notice:', e?.message);
+        }
+      }
+    }
+
+    // 3. Fallback to auditLog snapshot if present
+    try {
+      const latestSnapshot = await prisma.auditLog.findFirst({
+        where: {
+          action: 'PROPERTY_PAYMENT_METHODS',
+          target: String(propertyId),
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (latestSnapshot && latestSnapshot.reason) {
+        const parsed = JSON.parse(latestSnapshot.reason);
+        const merged = { ...defaults, ...parsed };
+        const sanitized: any = {
+          cash: merged.cash || defaults.cash,
+          check: merged.check || defaults.check,
+          onlineQr: merged.onlineQr || defaults.onlineQr,
+        };
+        PropertyService.paymentMethodsCache.set(propertyId, sanitized);
+        return sanitized;
+      }
+    } catch {}
+
+    PropertyService.paymentMethodsCache.set(propertyId, defaults);
+    return defaults;
+  }
+
+  static async updatePropertyPaymentMethods(propertyId: number, data: any, user?: any) {
+    const property = await prisma.property.findUnique({
+      where: { id: propertyId },
+      select: { id: true, name: true, accessNotes: true },
+    });
+    if (!property) throw new Error('Property not found');
+
+    const defaults = PropertyService.getDefaultPaymentMethods(property.name);
+    const current = await PropertyService.getPropertyPaymentMethods(propertyId);
+    const merged = { ...current, ...data };
+    const updated: any = {
+      cash: merged.cash || defaults.cash,
+      check: merged.check || defaults.check,
+      onlineQr: merged.onlineQr || defaults.onlineQr,
+    };
+
+    // 1. Instantly update in-memory cache
+    PropertyService.paymentMethodsCache.set(propertyId, updated);
+
+    // 2. Persist in Property.accessNotes (@db.Text column, zero character limit truncation)
+    try {
+      let existingNotes = property.accessNotes || '';
+      const tagContent = `[PAYMENT_METHODS:${JSON.stringify(updated)}]`;
+      if (existingNotes.includes('[PAYMENT_METHODS:')) {
+        existingNotes = existingNotes.replace(/\[PAYMENT_METHODS:[\s\S]*?\]/, tagContent);
+      } else {
+        existingNotes = `${existingNotes} ${tagContent}`.trim();
+      }
+      await prisma.property.update({
+        where: { id: propertyId },
+        data: { accessNotes: existingNotes },
+      });
+    } catch (err: any) {
+      console.warn('[PropertyService] Save payment methods to property notice:', err?.message);
+    }
+
+    // 3. Persist audit log entry with safe lengths
+    try {
+      const toggledSummary = Object.keys(data)
+        .map((k) => `${k}=${data[k]?.isEnabled !== false ? 'ON' : 'OFF'}`)
+        .join(', ');
+      await prisma.auditLog.create({
+        data: {
+          auditId: `AUD-PM-${Date.now()}`,
+          userId: user?.id,
+          userLabel: user?.name ? `${user.name} (${user.role || 'Admin'})` : 'Robert King (Admin)',
+          action: 'PROPERTY_PAYMENT_METHODS',
+          target: String(propertyId),
+          beforeAfter: `Toggled: ${toggledSummary}`,
+          reason: `Updated payment methods for ${property.name}`,
+        },
+      });
+    } catch (err: any) {
+      console.warn('[PropertyService] Save payment methods audit notice:', err?.message);
+    }
+
+    return updated;
+  }
 }

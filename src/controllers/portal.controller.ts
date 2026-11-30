@@ -48,9 +48,35 @@ export class PortalController {
   // Tenant
   static async getTenantBalance(req: Request, res: Response, next: NextFunction) {
     try {
-      const userPayload = req.user || req.query;
+      const userPayload = (req.user?.role === 'admin' && req.query.email)
+        ? { email: req.query.email }
+        : (req.user || req.query);
       const data = await PortalService.getTenantBalance(userPayload);
       return sendSuccess(res, data);
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  static async getTenantSubmissions(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userPayload = (req.user?.role === 'admin' && req.query.email)
+        ? { email: req.query.email }
+        : (req.user || req.query);
+      const list = await PortalService.getTenantSubmissions(userPayload);
+      return sendSuccess(res, list);
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  static async getTenantReceipts(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userPayload = (req.user?.role === 'admin' && req.query.email)
+        ? { email: req.query.email }
+        : (req.user || req.query);
+      const list = await PortalService.getTenantReceipts(userPayload);
+      return sendSuccess(res, list);
     } catch (error) {
       return next(error);
     }

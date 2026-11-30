@@ -26,6 +26,7 @@ router.use('/tenants', tenantRoutes);
 router.use('/leases', leaseRoutes);
 router.use('/invoices', billingRoutes);
 router.use('/billing', billingRoutes);
+router.use('/payments', billingRoutes);
 router.use('/expenses', expenseRoutes);
 router.use('/maintenance', maintenanceRoutes);
 router.use('/operations', operationRoutes);

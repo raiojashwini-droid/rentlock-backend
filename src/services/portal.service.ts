@@ -1,5 +1,6 @@
 import { prisma } from '../config/database.js';
 import { AuthUserPayload } from '../types/index.js';
+import { BillingService } from './billing.service.js';
 
 export class PortalService {
   // -------------------- OWNER PORTAL --------------------
@@ -107,21 +108,23 @@ export class PortalService {
   }
 
   // -------------------- TENANT PORTAL --------------------
-  static async resolveTenant(user: any) {
+  static async resolveTenant(user: any): Promise<any> {
     const userId = typeof user === 'number' ? user : (user?.id ? Number(user.id) : null);
     const email = typeof user === 'object' && user?.email ? String(user.email).toLowerCase().trim() : null;
     const name = typeof user === 'object' && user?.name ? String(user.name).trim() : null;
 
+    const includeBlock: any = {
+      property: true,
+      unit: true,
+      leases: { where: { status: 'Active' }, take: 1 },
+      invoices: { orderBy: { dueDate: 'desc' }, take: 20 },
+      securityDeposits: { take: 1 },
+    };
+
     if (userId) {
       const byUser = await prisma.tenant.findUnique({
         where: { userId },
-        include: {
-          property: true,
-          unit: true,
-          leases: { where: { status: 'Active' }, take: 1 },
-          invoices: { where: { status: 'Pending' }, orderBy: { dueDate: 'asc' } },
-          securityDeposits: { take: 1 },
-        },
+        include: includeBlock,
       });
       if (byUser) return byUser;
     }
@@ -129,13 +132,7 @@ export class PortalService {
     if (email) {
       const byEmail = await prisma.tenant.findFirst({
         where: { email },
-        include: {
-          property: true,
-          unit: true,
-          leases: { where: { status: 'Active' }, take: 1 },
-          invoices: { where: { status: 'Pending' }, orderBy: { dueDate: 'asc' } },
-          securityDeposits: { take: 1 },
-        },
+        include: includeBlock,
       });
       if (byEmail) return byEmail;
     }
@@ -143,13 +140,7 @@ export class PortalService {
     if (name) {
       const byName = await prisma.tenant.findFirst({
         where: { name },
-        include: {
-          property: true,
-          unit: true,
-          leases: { where: { status: 'Active' }, take: 1 },
-          invoices: { where: { status: 'Pending' }, orderBy: { dueDate: 'asc' } },
-          securityDeposits: { take: 1 },
-        },
+        include: includeBlock,
       });
       if (byName) return byName;
     }
@@ -163,68 +154,153 @@ export class PortalService {
     if (!tenant) {
       return {
         tenant: null,
-        currentBalanceDue: 1400,
-        nextDueDate: '2026-12-01',
-        monthlyRent: 1500,
-        securityDepositHeld: 100,
-        openInvoices: [
-          {
-            id: 101,
-            invoiceNumber: 'INV-2026-001',
-            description: 'Nov 2026 Base Rent (HELLO PROPERTY - Unit T2)',
-            amount: 1500,
-            balance: 1400,
-            dueDate: '2026-12-01T00:00:00.000Z',
-          },
-        ],
+        currentBalanceDue: 0,
+        nextDueDate: null,
+        monthlyRent: 0,
+        securityDepositHeld: 0,
+        openInvoices: [],
+        latestSubmission: null,
       };
     }
 
     const activeLease = tenant.leases?.[0];
     const securityDeposit = tenant.securityDeposits?.[0];
-    const monthlyRent = activeLease ? Number(activeLease.monthlyRent) : Number(tenant.unit?.rentAmount || 1500);
-    const isJonny = tenant.name?.toLowerCase().includes('jonny') || tenant.email?.toLowerCase().includes('jonny') || tenant.id === 6;
-    const depHeld = securityDeposit ? Number(securityDeposit.totalHeld) : (isJonny ? 100 : 0);
+    const monthlyRent = activeLease ? Number(activeLease.monthlyRent) : Number(tenant.unit?.rentAmount || (tenant as any).rent || 0);
+    const depHeld = securityDeposit ? Number(securityDeposit.totalHeld) : 0;
 
-    let totalBalanceDue = (tenant.invoices || []).reduce((s: number, i: any) => s + Number(i.balance), 0);
-    if (totalBalanceDue === 0 && monthlyRent > depHeld) {
+    // Filter strictly to pending/overdue invoices to compute genuine live balance
+    const pendingInvoices = (tenant.invoices || []).filter(
+      (inv: any) => inv.status === 'Pending' || inv.status === 'Overdue'
+    );
+    let totalBalanceDue = pendingInvoices.reduce((s: number, i: any) => s + Number(i.balance), 0);
+
+    // If tenant has zero invoices ever generated in system, only then initialize to base rent
+    if (totalBalanceDue === 0 && (tenant.invoices || []).length === 0 && monthlyRent > depHeld) {
       totalBalanceDue = Math.max(0, monthlyRent - depHeld);
     }
 
-    const openInvoices = (tenant.invoices && tenant.invoices.length > 0)
-      ? tenant.invoices.map((inv: any) => ({
-          id: inv.id,
-          invoiceNumber: inv.invoiceNumber,
-          description: inv.description,
-          amount: Number(inv.amount),
-          balance: Number(inv.balance),
-          dueDate: inv.dueDate,
-        }))
-      : [
-          {
-            id: 101,
-            invoiceNumber: 'INV-2026-001',
-            description: `Nov 2026 Base Rent (${tenant.property?.name || 'HELLO PROPERTY'} - Unit ${tenant.unit?.unitNumber || 'T2'})`,
-            amount: monthlyRent,
-            balance: totalBalanceDue,
-            dueDate: '2026-12-01T00:00:00.000Z',
+    const openInvoices = pendingInvoices.map((inv: any) => ({
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      description: inv.description,
+      amount: Number(inv.amount),
+      balance: Number(inv.balance),
+      dueDate: inv.dueDate,
+    }));
+
+    // Fetch latest confirmed receipt from DB
+    const latestReceipt = await prisma.receipt.findFirst({
+      where: {
+        invoice: { tenantId: tenant.id },
+      },
+      orderBy: { date: 'desc' },
+      include: {
+        invoice: {
+          include: {
+            unit: {
+              include: { property: true },
+            },
           },
-        ];
+        },
+      },
+    });
+
+    // Fetch tenant's latest payment submission status from DB
+    const submissions = await PortalService.getTenantSubmissions(user);
+    const latestSubmission = submissions.length > 0 ? submissions[0] : null;
+
+    if (latestSubmission && latestSubmission.status === 'Confirmed' && !latestSubmission.receiptNumber && latestReceipt) {
+      latestSubmission.receiptNumber = latestReceipt.receiptNumber;
+    }
 
     return {
       tenant: {
         id: tenant.id,
         name: tenant.name,
         email: tenant.email,
-        unitNumber: tenant.unit?.unitNumber || 'T2',
-        propertyName: tenant.property?.name || 'HELLO PROPERTY',
+        phone: tenant.phone,
+        unitNumber: tenant.unit?.unitNumber || (tenant as any).unitNumber || 'Unassigned',
+        propertyName: tenant.property?.name || (tenant as any).propertyName || 'Unassigned Property',
+        address: tenant.property?.address || (tenant as any).address || '',
+        propertyId: tenant.propertyId,
+        leaseStart: activeLease?.startDate || (tenant as any).moveInDate,
+        leaseEnd: activeLease?.endDate || (tenant as any).leaseEnd,
       },
       currentBalanceDue: totalBalanceDue,
-      nextDueDate: tenant.invoices?.[0]?.dueDate || '2026-12-01',
+      nextDueDate: pendingInvoices[0]?.dueDate || activeLease?.startDate || new Date().toISOString().split('T')[0],
       monthlyRent,
       securityDepositHeld: depHeld,
       openInvoices,
+      latestSubmission,
+      latestReceipt: latestReceipt ? {
+        id: latestReceipt.id,
+        receiptNumber: latestReceipt.receiptNumber,
+        amount: Number(latestReceipt.amount),
+        date: latestReceipt.date,
+        method: latestReceipt.method,
+        invoiceNumber: latestReceipt.invoice?.invoiceNumber,
+        propertyName: latestReceipt.invoice?.unit?.property?.name || tenant.property?.name || 'Property',
+        unitNumber: latestReceipt.invoice?.unit?.unitNumber || tenant.unit?.unitNumber || 'Unit',
+        status: latestReceipt.status,
+      } : null,
     };
+  }
+
+  static async getTenantSubmissions(user: any) {
+    const tenant = await PortalService.resolveTenant(user);
+    if (!tenant) return [];
+
+    const allSubmissions = await BillingService.listPaymentSubmissions();
+    const tenantEmail = (tenant.email || '').toLowerCase().trim();
+    const tenantName = (tenant.name || '').toLowerCase().trim();
+
+    const tenantSubs = allSubmissions.filter((s: any) => {
+      const sEmail = (s.tenantEmail || '').toLowerCase().trim();
+      const sName = (s.tenantName || '').toLowerCase().trim();
+      return (
+        s.tenantId === tenant.id ||
+        (tenantEmail && sEmail === tenantEmail) ||
+        (tenantName && sName === tenantName) ||
+        (s.unitId && s.unitId === tenant.unitId)
+      );
+    });
+
+    tenantSubs.sort((a: any, b: any) => {
+      const dateA = new Date(a.verifiedAt || a.confirmedDate || a.submittedAt || a.paymentDate || 0).getTime();
+      const dateB = new Date(b.verifiedAt || b.confirmedDate || b.submittedAt || b.paymentDate || 0).getTime();
+      return dateB - dateA;
+    });
+
+    return tenantSubs;
+  }
+
+  static async getTenantReceipts(user: any) {
+    const tenant = await PortalService.resolveTenant(user);
+    if (!tenant) return [];
+
+    const receipts = await prisma.receipt.findMany({
+      where: { invoice: { tenantId: tenant.id } },
+      include: {
+        invoice: {
+          include: { unit: { include: { property: true } } },
+        },
+      },
+      orderBy: { date: 'desc' },
+    });
+
+    return receipts.map((r) => ({
+      id: r.id,
+      receiptNumber: r.receiptNumber,
+      amount: Number(r.amount),
+      method: r.method,
+      date: r.date,
+      status: r.status,
+      propertyName: r.invoice?.unit?.property?.name || tenant.property?.name || 'Property',
+      unitNumber: r.invoice?.unit?.unitNumber || tenant.unit?.unitNumber || 'Unit',
+      tenantName: tenant.name,
+      tenantEmail: tenant.email,
+      invoiceNumber: r.invoice?.invoiceNumber,
+    }));
   }
 
   static async submitTenantPayment(data: any, user: any) {
@@ -275,40 +351,34 @@ export class PortalService {
       });
     }
 
-    const payAmt = Math.min(Number(invoice.balance), data.amount);
-    const newPaid = Number(invoice.paidAmount) + payAmt;
-    const newBal = Math.max(0, Number(invoice.amount) - newPaid);
-    const newStatus = newBal === 0 ? 'Paid' : 'Pending';
+    const anyTenant = tenant as any;
+    const propertyId = tenant.propertyId || anyTenant.unit?.propertyId || (invoice as any).unit?.propertyId || 1;
+    const propertyName = anyTenant.unit?.property?.name || anyTenant.property?.name || 'Oakridge Properties LLC';
+    const unitNumber = tenant.unit?.unitNumber || 'T2';
 
-    const isCash = (data.paymentMethod || '').toLowerCase().includes('cash');
-    const receiptNumber = isCash
-      ? `CSH-${Math.floor(8000 + Math.random() * 1000)}`
-      : `RCT-${Math.floor(8000 + Math.random() * 1000)}`;
+    const submission = await BillingService.submitPayment({
+      invoiceId: invoice.id,
+      tenantId: tenant.id,
+      tenantName: tenant.name,
+      tenantEmail: tenant.email,
+      propertyId,
+      propertyName,
+      unitId: invoice.unitId,
+      unitNumber,
+      amount: data.amount,
+      paymentMethod: data.paymentMethod || 'Online QR',
+      paymentDate: data.paymentDate || new Date().toISOString(),
+      referenceMemo: data.referenceMemo || `UNIT ${unitNumber} - RENT - ${new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' }).toUpperCase()}`,
+      additionalInfo: data.additionalInfo || '',
+      isBeforeDeadline: true,
+    }, user);
 
-    const [updatedInvoice, receipt] = await prisma.$transaction([
-      prisma.invoice.update({
-        where: { id: invoice.id },
-        data: {
-          paidAmount: newPaid,
-          balance: newBal,
-          status: newStatus,
-          paymentMethod: data.paymentMethod,
-          paidAt: newBal === 0 ? new Date() : undefined,
-        },
-      }),
-      prisma.receipt.create({
-        data: {
-          receiptNumber,
-          invoiceId: invoice.id,
-          amount: payAmt,
-          method: data.paymentMethod,
-          status: 'Posted',
-          auditNotes: `Online payment submitted by tenant ${tenant.name}`,
-        },
-      }),
-    ]);
-
-    return { invoice: updatedInvoice, receipt, message: 'Payment submitted successfully' };
+    return {
+      success: true,
+      submission,
+      status: 'Pending Verification',
+      message: 'Payment submitted! Pending landlord verification before funds clear.',
+    };
   }
 
   static async submitTenantWorkOrder(data: any, user: any) {

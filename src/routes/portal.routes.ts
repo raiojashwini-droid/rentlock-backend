@@ -21,6 +21,8 @@ router.post('/owner/documents/:id/download-log', PortalController.logOwnerDownlo
 
 // Tenant Portal
 router.get('/tenant/balance', PortalController.getTenantBalance);
+router.get('/tenant/submissions', PortalController.getTenantSubmissions);
+router.get('/tenant/receipts', PortalController.getTenantReceipts);
 router.post('/tenant/pay', validateBody(tenantPaymentSchema), PortalController.submitTenantPayment);
 router.post('/tenant/work-order', validateBody(tenantWorkOrderSchema), PortalController.submitTenantWorkOrder);
 

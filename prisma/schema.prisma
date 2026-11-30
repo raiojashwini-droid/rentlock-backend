@@ -638,8 +638,8 @@ model AuditLog {
   userLabel       String       // "Robert King (Admin)"
   action          String       // "Updated Account Permissions"
   target          String       // "Sarah Jenkins (manager)"
-  beforeAfter     String?      // "canDeleteTenants: false -> true"
-  reason          String       // Mandatory audit justification
+  beforeAfter     String?      @db.Text
+  reason          String       @db.Text
 
   createdAt       DateTime     @default(now())
 

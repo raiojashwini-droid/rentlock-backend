@@ -11,6 +11,20 @@ export function errorHandler(
 ): Response {
   console.error('🔥 Global Error Handler caught an error:', err);
 
+  // Prisma database connection / unreachable error (e.g. XAMPP MySQL offline)
+  if (
+    err instanceof Prisma.PrismaClientInitializationError ||
+    err.name === 'PrismaClientInitializationError' ||
+    (typeof err.message === 'string' && (err.message.includes("Can't reach database server") || err.message.includes('ECONNREFUSED')))
+  ) {
+    return sendError(
+      res,
+      'Database connection failed. Please ensure XAMPP (MySQL) is running on port 3306.',
+      503,
+      'DATABASE_UNAVAILABLE'
+    );
+  }
+
   // Prisma unique constraint violation (e.g. duplicate email, unitNumber)
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     if (err.code === 'P2002') {

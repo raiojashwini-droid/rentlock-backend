@@ -103,4 +103,24 @@ export class PropertyController {
       return next(error);
     }
   }
+
+  static async getPaymentMethods(req: Request, res: Response, next: NextFunction) {
+    try {
+      const id = parseInt(req.params.id, 10);
+      const methods = await PropertyService.getPropertyPaymentMethods(id);
+      return sendSuccess(res, methods);
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  static async updatePaymentMethods(req: Request, res: Response, next: NextFunction) {
+    try {
+      const id = parseInt(req.params.id, 10);
+      const methods = await PropertyService.updatePropertyPaymentMethods(id, req.body, req.user);
+      return sendSuccess(res, methods, 'Property payment methods updated successfully');
+    } catch (error) {
+      return next(error);
+    }
+  }
 }

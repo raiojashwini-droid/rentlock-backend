@@ -59,15 +59,18 @@ export class TenantService {
         const m = String(t.privateNotes).match(/\[DEPOSIT:([\d.]+)\]/);
         if (m) dep = Number(m[1]) || 0;
       }
-      if (dep === 0 && (t.name?.toLowerCase().includes('jonny') || t.email?.toLowerCase().includes('jonny') || t.id === 6)) {
-        dep = 100;
+
+      let rentAmt = t.unit ? Number(t.unit.rentAmount) : 0;
+      if (t.leases && t.leases.length > 0 && Number(t.leases[0].monthlyRent) > 0) {
+        rentAmt = Number(t.leases[0].monthlyRent);
+      }
+      if (rentAmt === 0 && t.privateNotes) {
+        const m = String(t.privateNotes).match(/\[RENT:([\d.]+)\]/);
+        if (m) rentAmt = Number(m[1]) || 0;
       }
 
-      const rentAmt = t.unit ? Number(t.unit.rentAmount) : 1500;
-      let totalBalance = (t.invoices || []).reduce((sum: number, inv: any) => sum + Number(inv.balance || 0), 0);
-      if (totalBalance === 0 && rentAmt > dep) {
-        totalBalance = Math.max(0, rentAmt - dep);
-      }
+      // Balance is strictly derived from unpaid invoices and adjustments
+      const totalBalance = (t.invoices || []).reduce((sum: number, inv: any) => sum + Number(inv.balance || 0), 0);
 
       return {
         id: t.id,
@@ -129,33 +132,18 @@ export class TenantService {
       const m = String(tenant.privateNotes).match(/\[DEPOSIT:([\d.]+)\]/);
       if (m) dep = Number(m[1]) || 0;
     }
-    if (dep === 0 && (tenant.name?.toLowerCase().includes('jonny') || tenant.email?.toLowerCase().includes('jonny') || tenant.id === 6)) {
-      dep = 100;
+
+    let rentAmt = tenant.unit ? Number(tenant.unit.rentAmount) : 0;
+    if (tenant.leases && tenant.leases.length > 0 && Number(tenant.leases[0].monthlyRent) > 0) {
+      rentAmt = Number(tenant.leases[0].monthlyRent);
+    }
+    if (rentAmt === 0 && tenant.privateNotes) {
+      const m = String(tenant.privateNotes).match(/\[RENT:([\d.]+)\]/);
+      if (m) rentAmt = Number(m[1]) || 0;
     }
 
-    const rentAmt = tenant.unit ? Number(tenant.unit.rentAmount) : 1500;
-    let totalBalance = (tenant.invoices || []).reduce((sum: number, inv: any) => sum + Number(inv.balance || 0), 0);
-    if (totalBalance === 0 && rentAmt > dep) {
-      totalBalance = Math.max(0, rentAmt - dep);
-    }
-
-    const invoices = (tenant.invoices && tenant.invoices.length > 0)
-      ? tenant.invoices
-      : [
-          {
-            id: 101,
-            invoiceNumber: 'INV-2026-001',
-            tenantId: tenant.id,
-            description: `Nov 2026 Base Rent (${tenant.property?.name || 'HELLO PROPERTY'} - Unit ${tenant.unit?.unitNumber || 'T2'})`,
-            month: 'November 2026',
-            dueDate: new Date(2026, 11, 1).toISOString(),
-            amount: rentAmt,
-            balance: totalBalance,
-            paidAmount: dep,
-            status: totalBalance === 0 ? 'Paid' : 'Pending',
-            createdAt: new Date().toISOString(),
-          },
-        ];
+    const totalBalance = (tenant.invoices || []).reduce((sum: number, inv: any) => sum + Number(inv.balance || 0), 0);
+    const invoices = Array.isArray(tenant.invoices) ? tenant.invoices : [];
 
     return {
       ...tenant,
@@ -235,26 +223,34 @@ export class TenantService {
       ? await prisma.unit.findUnique({ where: { id: unitId } })
       : null;
 
-    if (!existingUnit && data.unitNumber && propId) {
+    const rawUnitNumber = data.unitNumber ? String(data.unitNumber).trim() : '';
+    const cleanUnitNumber = (rawUnitNumber && rawUnitNumber !== 'Unassigned' && !rawUnitNumber.includes('Assign Later'))
+      ? rawUnitNumber
+      : null;
+
+    const depVal = Number(data.deposit ?? data.depositAmount ?? 0);
+    const rentVal = Number(data.rent ?? data.rentAmount ?? 0);
+
+    if (!existingUnit && cleanUnitNumber && propId) {
       existingUnit = await prisma.unit.findFirst({
         where: {
           propertyId: propId,
-          unitNumber: String(data.unitNumber).trim(),
+          unitNumber: cleanUnitNumber,
         },
       });
       if (existingUnit) unitId = existingUnit.id;
     }
 
     // Auto-create unit in database if missing so FK constraint succeeds smoothly
-    if (!existingUnit && data.unitNumber && propId) {
+    if (!existingUnit && cleanUnitNumber && propId) {
       try {
         existingUnit = await prisma.unit.create({
           data: {
             propertyId: propId,
-            unitNumber: String(data.unitNumber).trim(),
+            unitNumber: cleanUnitNumber,
             floor: 1,
-            rentAmount: Number(data.rentAmount || data.rent || 1000),
-            depositAmount: Number(data.depositAmount || data.deposit || 1000),
+            rentAmount: rentVal > 0 ? rentVal : 1000,
+            depositAmount: depVal > 0 ? depVal : 1000,
             status: 'Occupied',
           },
         });
@@ -262,13 +258,17 @@ export class TenantService {
       } catch {
         unitId = null;
       }
+    } else if (existingUnit && rentVal > 0) {
+      await prisma.unit.update({
+        where: { id: existingUnit.id },
+        data: { rentAmount: rentVal, status: 'Occupied' },
+      }).catch(() => {});
     }
 
-    const depVal = Number(data.deposit ?? data.depositAmount ?? 0);
     const baseNotes = data.privateNotes || data.notes || '';
-    const notesWithDep = depVal > 0
-      ? `${baseNotes.replace(/\[DEPOSIT:[\d.]+\]/g, '').trim()} [DEPOSIT:${depVal}]`.trim()
-      : baseNotes;
+    let notesWithMeta = baseNotes.replace(/\[DEPOSIT:[\d.]+\]/g, '').replace(/\[RENT:[\d.]+\]/g, '').trim();
+    if (depVal > 0) notesWithMeta = `${notesWithMeta} [DEPOSIT:${depVal}]`.trim();
+    if (rentVal > 0) notesWithMeta = `${notesWithMeta} [RENT:${rentVal}]`.trim();
 
     const tenant = await prisma.tenant.create({
       data: {
@@ -282,7 +282,7 @@ export class TenantService {
         emergencyContact: data.emergencyContact,
         vehiclePlate: data.vehiclePlate,
         moveInDate: data.moveInDate ? new Date(data.moveInDate) : new Date(),
-        privateNotes: notesWithDep,
+        privateNotes: notesWithMeta,
       },
       include: { property: true, unit: true },
     });
@@ -326,6 +326,64 @@ export class TenantService {
     }
     if (data.unitId !== undefined) {
       updateData.unitId = data.unitId && !isNaN(Number(data.unitId)) ? Number(data.unitId) : null;
+    }
+
+    // Resolve unit assignment by unitNumber
+    let targetPropId = updateData.propertyId;
+    if (!targetPropId) {
+      const cur = await prisma.tenant.findUnique({ where: { id }, select: { propertyId: true } }).catch(() => null);
+      targetPropId = cur?.propertyId;
+    }
+
+    if (data.unitNumber && targetPropId) {
+      const rawU = String(data.unitNumber).trim();
+      const cleanU = (rawU && rawU !== 'Unassigned' && !rawU.includes('Assign Later')) ? rawU : null;
+      if (cleanU) {
+        let u = await prisma.unit.findFirst({
+          where: { propertyId: targetPropId, unitNumber: cleanU },
+        });
+        const rVal = Number(data.rent ?? data.rentAmount ?? 0);
+        const dVal = Number(data.deposit ?? data.depositAmount ?? 0);
+        if (!u) {
+          u = await prisma.unit.create({
+            data: {
+              propertyId: targetPropId,
+              unitNumber: cleanU,
+              floor: 1,
+              rentAmount: rVal > 0 ? rVal : 0,
+              depositAmount: dVal > 0 ? dVal : 0,
+              status: 'Occupied',
+            },
+          }).catch(() => null);
+        } else if (rVal > 0) {
+          await prisma.unit.update({
+            where: { id: u.id },
+            data: { rentAmount: rVal, status: 'Occupied' },
+          }).catch(() => {});
+        }
+        if (u) {
+          updateData.unitId = u.id;
+        }
+      } else if (rawU === 'Unassigned') {
+        updateData.unitId = null;
+      }
+    }
+
+    if (data.rent !== undefined || data.rentAmount !== undefined) {
+      const rentVal = Number(data.rent ?? data.rentAmount);
+      if (!isNaN(rentVal) && rentVal > 0) {
+        const curNotes = updateData.privateNotes || data.privateNotes || data.notes || '';
+        const cleanNotes = curNotes.replace(/\[RENT:[\d.]+\]/g, '').trim();
+        updateData.privateNotes = `${cleanNotes} [RENT:${rentVal}]`.trim();
+
+        const currentUnitId = updateData.unitId || (await prisma.tenant.findUnique({ where: { id }, select: { unitId: true } }).catch(() => null))?.unitId;
+        if (currentUnitId) {
+          await prisma.unit.update({
+            where: { id: currentUnitId },
+            data: { rentAmount: rentVal },
+          }).catch(() => {});
+        }
+      }
     }
     if (data.emergencyContact !== undefined) updateData.emergencyContact = data.emergencyContact;
     if (data.vehiclePlate !== undefined) updateData.vehiclePlate = data.vehiclePlate;

@@ -24,4 +24,8 @@ router.delete('/:id', requirePermission('canDeleteProperties'), PropertyControll
 router.post('/:id/documents', PropertyController.uploadDocument);
 router.get('/:id/documents', PropertyController.listDocuments);
 
+// Property Payment Methods (Spec Page 9)
+router.get('/:id/payment-methods', PropertyController.getPaymentMethods);
+router.put('/:id/payment-methods', PropertyController.updatePaymentMethods);
+
 export default router;

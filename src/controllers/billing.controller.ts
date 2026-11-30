@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { BillingService } from '../services/billing.service.js';
-import { sendSuccess, sendPaginated } from '../utils/response.js';
+import { sendSuccess, sendPaginated, sendError } from '../utils/response.js';
 
 export class BillingController {
   static async listInvoices(req: Request, res: Response, next: NextFunction) {
@@ -15,6 +15,9 @@ export class BillingController {
   static async getInvoiceById(req: Request, res: Response, next: NextFunction) {
     try {
       const id = parseInt(req.params.id, 10);
+      if (isNaN(id)) {
+        return sendError(res, 'Invalid invoice ID', 400);
+      }
       const invoice = await BillingService.getInvoiceById(id);
       return sendSuccess(res, invoice);
     } catch (error) {
@@ -112,6 +115,65 @@ export class BillingController {
       const id = parseInt(req.params.id, 10);
       const deposit = await BillingService.refundDeposit(id, req.body);
       return sendSuccess(res, deposit, 'Deposit refund released successfully');
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  // -------------------- PAYMENT SUBMISSIONS & VERIFICATIONS --------------------
+  static async listPaymentSubmissions(req: Request, res: Response, next: NextFunction) {
+    try {
+      const list = await BillingService.listPaymentSubmissions(req.query);
+      return sendSuccess(res, list);
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  static async submitPayment(req: Request, res: Response, next: NextFunction) {
+    try {
+      const submission = await BillingService.submitPayment(req.body, req.user);
+      return sendSuccess(res, submission, 'Payment submitted successfully. Awaiting verification.', 201);
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  static async confirmPayment(req: Request, res: Response, next: NextFunction) {
+    try {
+      const paymentId = req.params.id;
+      const result = await BillingService.confirmPayment(paymentId, req.body, req.user);
+      return sendSuccess(res, result, 'Payment confirmed successfully');
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  static async rejectPayment(req: Request, res: Response, next: NextFunction) {
+    try {
+      const paymentId = req.params.id;
+      const result = await BillingService.rejectPayment(paymentId, req.body.reason, req.user);
+      return sendSuccess(res, result, 'Payment rejected');
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  static async reversePayment(req: Request, res: Response, next: NextFunction) {
+    try {
+      const paymentId = req.params.id;
+      const result = await BillingService.reversePayment(paymentId, req.body, req.user);
+      return sendSuccess(res, result, 'Payment reversed successfully');
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  static async undoRejection(req: Request, res: Response, next: NextFunction) {
+    try {
+      const paymentId = req.params.id;
+      const result = await BillingService.undoRejection(paymentId, req.user);
+      return sendSuccess(res, result, 'Payment rejection undone');
     } catch (error) {
       return next(error);
     }
