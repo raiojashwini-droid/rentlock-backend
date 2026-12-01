@@ -549,27 +549,81 @@ export class PropertyService {
   static getDefaultPaymentMethods(propertyName?: string, propertyAddress?: string) {
     const orgName = propertyName ? `${propertyName} LLC` : 'Property Management LLC';
     const emailSlug = propertyName ? propertyName.toLowerCase().replace(/[^a-z0-9]/g, '') : 'rent';
+    const officeAddr = propertyAddress || `${orgName} Leasing Office`;
     return {
+      zelle: {
+        isEnabled: true,
+        recipientName: orgName,
+        zelleEmailOrPhone: `zelle@${emailSlug || 'rentlock'}.pm`,
+        qrCodeUrl: '',
+        instructions: 'Send rent via Zelle from your banking app. Include your payment reference in the Zelle memo before sending.',
+      },
+      cashApp: {
+        isEnabled: true,
+        recipientName: orgName,
+        cashtag: `$${emailSlug || 'rentlock'}`,
+        qrCodeUrl: '',
+        instructions: 'Send rent via Cash App to the $Cashtag or scan the QR code. Include your payment reference in the "For" note.',
+      },
       cash: {
         isEnabled: true,
         payTo: orgName,
-        paymentLocation: propertyAddress || `${orgName} Leasing Office`,
+        paymentLocation: officeAddr,
         officeHours: 'Mon – Fri: 9:00 AM – 5:00 PM',
         instructions: 'Bring the exact rent amount during office hours. A receipt will be issued immediately upon payment. Include your payment reference.',
       },
       check: {
         isEnabled: true,
         payableTo: orgName,
-        mailAddress: propertyAddress || `${orgName} Leasing Office`,
+        mailAddress: officeAddr,
         memoRequired: 'Rent - Unit [Unit] - [Month]',
         instructions: `Write a personal or cashier's check payable to ${orgName}. Include your unit and payment reference on the check memo.`,
       },
-      onlineQr: {
+      moneyOrder: {
         isEnabled: true,
+        payableTo: orgName,
+        mailAddress: officeAddr,
+        instructions: `Purchase a USPS, Western Union, or MoneyGram money order payable to ${orgName}. Write your unit and payment reference on the memo line.`,
+      },
+      other: {
+        isEnabled: true,
+        methodTitle: 'Other / Bank Transfer / Online QR',
         recipientName: orgName,
-        paymentId: `pay@${emailSlug}.pm`,
+        paymentId: `pay@${emailSlug || 'rentlock'}.pm`,
         qrCodeUrl: '',
-        instructions: 'Scan the official payment QR code using your mobile banking or payment app. Include your payment reference in the memo before submitting.',
+        instructions: 'Use any approved alternative payment method (ACH, Wire, Venmo, or Online QR). Include your payment reference before submitting.',
+      },
+    };
+  }
+
+  private static sanitizePaymentMethods(raw: any, defaults: any) {
+    const merged = { ...defaults, ...(raw || {}) };
+    const legacyQr = merged.onlineQr;
+    return {
+      zelle: {
+        ...defaults.zelle,
+        ...(merged.zelle || {}),
+        qrCodeUrl: merged.zelle?.qrCodeUrl || legacyQr?.qrCodeUrl || '',
+      },
+      cashApp: {
+        ...defaults.cashApp,
+        ...(merged.cashApp || {}),
+      },
+      cash: {
+        ...defaults.cash,
+        ...(merged.cash || {}),
+      },
+      check: {
+        ...defaults.check,
+        ...(merged.check || {}),
+      },
+      moneyOrder: {
+        ...defaults.moneyOrder,
+        ...(merged.moneyOrder || {}),
+      },
+      other: {
+        ...defaults.other,
+        ...(merged.other || (legacyQr ? { ...legacyQr, methodTitle: 'Other / Online QR' } : {})),
       },
     };
   }
@@ -577,6 +631,12 @@ export class PropertyService {
   private static paymentMethodsCache = new Map<number, any>();
 
   static async getPropertyPaymentMethods(propertyId: number) {
+    if (!Number.isFinite(propertyId) || propertyId <= 0) {
+      const err: any = new Error('Property not found');
+      err.statusCode = 404;
+      throw err;
+    }
+
     // 1. Check in-memory cache first for instant synchronous response
     if (PropertyService.paymentMethodsCache.has(propertyId)) {
       return PropertyService.paymentMethodsCache.get(propertyId);
@@ -586,7 +646,11 @@ export class PropertyService {
       where: { id: propertyId },
       select: { id: true, name: true, address: true, accessNotes: true },
     });
-    if (!property) throw new Error('Property not found');
+    if (!property) {
+      const err: any = new Error('Property not found');
+      err.statusCode = 404;
+      throw err;
+    }
 
     const defaults = PropertyService.getDefaultPaymentMethods(property.name, property.address || undefined);
 
@@ -596,12 +660,7 @@ export class PropertyService {
       if (match && match[1]) {
         try {
           const parsed = JSON.parse(match[1]);
-          const merged = { ...defaults, ...parsed };
-          const sanitized: any = {
-            cash: merged.cash || defaults.cash,
-            check: merged.check || defaults.check,
-            onlineQr: merged.onlineQr || defaults.onlineQr,
-          };
+          const sanitized = PropertyService.sanitizePaymentMethods(parsed, defaults);
           PropertyService.paymentMethodsCache.set(propertyId, sanitized);
           return sanitized;
         } catch (e: any) {
@@ -621,12 +680,7 @@ export class PropertyService {
       });
       if (latestSnapshot && latestSnapshot.reason) {
         const parsed = JSON.parse(latestSnapshot.reason);
-        const merged = { ...defaults, ...parsed };
-        const sanitized: any = {
-          cash: merged.cash || defaults.cash,
-          check: merged.check || defaults.check,
-          onlineQr: merged.onlineQr || defaults.onlineQr,
-        };
+        const sanitized = PropertyService.sanitizePaymentMethods(parsed, defaults);
         PropertyService.paymentMethodsCache.set(propertyId, sanitized);
         return sanitized;
       }
@@ -639,18 +693,17 @@ export class PropertyService {
   static async updatePropertyPaymentMethods(propertyId: number, data: any, user?: any) {
     const property = await prisma.property.findUnique({
       where: { id: propertyId },
-      select: { id: true, name: true, accessNotes: true },
+      select: { id: true, name: true, address: true, accessNotes: true },
     });
-    if (!property) throw new Error('Property not found');
+    if (!property) {
+      const err: any = new Error('Property not found');
+      err.statusCode = 404;
+      throw err;
+    }
 
-    const defaults = PropertyService.getDefaultPaymentMethods(property.name);
+    const defaults = PropertyService.getDefaultPaymentMethods(property.name, property.address || undefined);
     const current = await PropertyService.getPropertyPaymentMethods(propertyId);
-    const merged = { ...current, ...data };
-    const updated: any = {
-      cash: merged.cash || defaults.cash,
-      check: merged.check || defaults.check,
-      onlineQr: merged.onlineQr || defaults.onlineQr,
-    };
+    const updated = PropertyService.sanitizePaymentMethods({ ...current, ...data }, defaults);
 
     // 1. Instantly update in-memory cache
     PropertyService.paymentMethodsCache.set(propertyId, updated);
